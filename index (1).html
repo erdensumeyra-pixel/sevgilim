@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Bizim Oda</title>
+<style>
+:root{--bg:#1d1630;--panel:#2b2145;--ink:#fbf4ff;--soft:#b9aad6;--me:#ffb4a2;--go:#8ee6c4}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+header{display:flex;justify-content:space-between;gap:8px;padding:10px 14px;align-items:center}
+h1{font-size:18px;margin:0}
+#durum{color:var(--soft);font-size:14px;text-align:right}
+button,input{font:inherit;border:0;border-radius:12px;padding:11px 14px}
+button{background:var(--panel);color:var(--ink);cursor:pointer}
+button.ana{background:var(--me);color:#2a1020;font-weight:600}
+button.wa{background:var(--go);color:#082b1f;font-weight:600}
+[hidden]{display:none!important}
+#giris{margin:auto;text-align:center;padding:24px;max-width:360px}
+#oda{flex:1;min-height:0;display:flex;flex-direction:column}
+#sahne{position:relative;flex:3;min-height:0;background:#000}
+#uzak{width:100%;height:100%;object-fit:contain}
+#ben{position:absolute;right:10px;bottom:10px;width:28%;max-width:180px;border-radius:14px;border:2px solid var(--me)}
+#tuslar{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;padding:10px}
+#mesajlar{flex:2;min-height:60px;overflow-y:auto;padding:0 14px;display:flex;flex-direction:column;gap:6px}
+.m{background:var(--panel);padding:8px 12px;border-radius:14px;max-width:80%;align-self:flex-start;overflow-wrap:anywhere}
+.m.ben{align-self:flex-end;background:var(--me);color:#2a1020}
+#yaz{display:flex;gap:8px;padding:10px}
+#metin{flex:1;min-width:0;background:var(--panel);color:var(--ink)}
+@media(min-width:800px){#oda{display:grid;grid-template:1fr auto auto/1fr 320px}#sahne{grid-area:1/1/3/2}#tuslar{grid-area:3/1}#mesajlar{grid-area:1/2/3/3;padding-top:8px}#yaz{grid-area:3/2}}
+</style>
+</head>
+<body>
+<header><h1>Bizim Oda</h1><span id="durum"></span></header>
+
+<div id="giris">
+  <p id="aciklama">Sadece ikiniz için. Odayı kur, bağlantıyı WhatsApp’tan gönder.</p>
+  <button class="ana" id="basla">Oda kur</button>
+</div>
+
+<div id="oda" hidden>
+  <div id="sahne">
+    <video id="uzak" autoplay playsinline></video>
+    <video id="ben" autoplay playsinline muted></video>
+  </div>
+  <div id="tuslar">
+    <button class="wa" id="davet">WhatsApp’tan davet et</button>
+    <button id="mik">Mikrofonu kapat</button>
+    <button id="kam">Kamerayı kapat</button>
+    <button id="ekran">Ekran paylaş</button>
+    <button id="cik">Çık</button>
+  </div>
+  <div id="mesajlar"></div>
+  <form id="yaz">
+    <input id="metin" placeholder="Mesaj yaz" autocomplete="off" maxlength="1000">
+    <button class="ana">Gönder</button>
+  </form>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+let oda = location.hash.slice(1), peer, veri, arama, akis, kamera, ekranAkisi, zamanlayici;
+
+if (oda) { $('basla').textContent = 'Odaya katıl'; $('aciklama').textContent = 'Davet edildin. Kamera ve mikrofona izin ver.'; }
+
+const durum = t => $('durum').textContent = t;
+function yazdir(t, ben) {
+  const d = document.createElement('div');
+  d.className = 'm' + (ben ? ' ben' : '');
+  d.textContent = t;
+  $('mesajlar').append(d);
+  d.scrollIntoView();
+}
+
+async function medyaAl() {
+  try { return await navigator.mediaDevices.getUserMedia({video: true, audio: true}); }
+  catch (e) {
+    // kamera yoksa siyah görüntü gönder, ekran paylaşımı yine çalışsın
+    const c = document.createElement('canvas'); c.width = 640; c.height = 360;
+    c.getContext('2d').fillRect(0, 0, 640, 360);
+    const s = c.captureStream(5);
+    try { (await navigator.mediaDevices.getUserMedia({audio: true})).getAudioTracks().forEach(t => s.addTrack(t)); }
+    catch (_) {}
+    yazdir('Kamera açılamadı. Tarayıcı izinlerini kontrol et.');
+    return s;
+  }
+}
+
+$('basla').onclick = async () => {
+  if (!window.Peer) return durum('Yüklenemedi, sayfayı yenile');
+  if (!oda) { oda = 'oda-' + Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join(''); location.hash = oda; }
+  $('giris').hidden = true; $('oda').hidden = false;
+  akis = await medyaAl();
+  kamera = akis.getVideoTracks()[0];
+  $('ben').srcObject = akis;
+  baglan();
+};
+
+// Önce gelen oda kimliğini alır, ikinci gelen ona bağlanır
+function baglan() {
+  clearTimeout(zamanlayici);
+  if (peer) peer.destroy();
+  veri = arama = null;
+  durum('Bağlanıyor…');
+  peer = new Peer(oda);
+  peer.on('open', () => durum('Sevgilin bekleniyor'));
+  peer.on('connection', c => {
+    if (veri && veri.open && veri.peer !== c.peer) return c.on('open', () => c.close());
+    veriKur(c);
+  });
+  peer.on('call', a => {
+    if (!veri || a.peer !== veri.peer) return a.close();
+    a.answer(akis); aramaKur(a);
+  });
+  peer.on('error', e => {
+    if (e.type === 'unavailable-id') misafir();
+    else { durum('Bağlantı sorunu, tekrar deneniyor'); tekrar(); }
+  });
+}
+
+function misafir() {
+  peer.destroy();
+  peer = new Peer();
+  peer.on('open', () => {
+    const c = peer.connect(oda, {reliable: true});
+    veriKur(c);
+    c.on('open', () => aramaKur(peer.call(oda, akis)));
+    zamanlayici = setTimeout(() => { if (!c.open) baglan(); }, 8000);
+  });
+  peer.on('error', () => tekrar());
+}
+
+function tekrar() { clearTimeout(zamanlayici); zamanlayici = setTimeout(baglan, 3000); }
+
+function veriKur(c) {
+  veri = c;
+  c.on('open', () => { clearTimeout(zamanlayici); durum('Bağlandınız'); });
+  c.on('data', d => yazdir(String(d), false));
+  c.on('close', () => { if (veri === c) { $('uzak').srcObject = null; durum('Karşı taraf ayrıldı'); tekrar(); } });
+}
+
+function aramaKur(a) {
+  arama = a;
+  a.on('stream', s => { $('uzak').srcObject = s; $('uzak').play().catch(() => durum('Ses için videoya dokun')); });
+  if (ekranAkisi) videoDegistir(ekranAkisi.getVideoTracks()[0]);
+}
+$('uzak').onclick = () => $('uzak').play();
+
+function videoDegistir(iz) {
+  const g = arama && arama.peerConnection && arama.peerConnection.getSenders().find(s => s.track && s.track.kind === 'video');
+  if (g) g.replaceTrack(iz);
+}
+
+$('davet').onclick = () => window.open('https://wa.me/?text=' + encodeURIComponent('Odamıza gel: ' + location.href), '_blank');
+
+function ac_kapa(tur, dugme, ad) {
+  const izler = tur === 'audio' ? akis?.getAudioTracks() : [kamera];
+  if (!izler || !izler[0]) return;
+  const acik = !izler[0].enabled;
+  izler.forEach(t => t.enabled = acik);
+  dugme.textContent = ad + (acik ? ' kapat' : ' aç');
+}
+$('mik').onclick = e => ac_kapa('audio', e.target, 'Mikrofonu');
+$('kam').onclick = e => ac_kapa('video', e.target, 'Kamerayı');
+
+function paylasimiBitir() {
+  if (!ekranAkisi) return;
+  ekranAkisi.getTracks().forEach(t => t.stop()); ekranAkisi = null;
+  videoDegistir(kamera); $('ben').srcObject = akis;
+  $('ekran').textContent = 'Ekran paylaş';
+}
+$('ekran').onclick = async () => {
+  if (ekranAkisi) return paylasimiBitir();
+  if (!navigator.mediaDevices.getDisplayMedia) return yazdir('Bu cihaz ekran paylaşımını desteklemiyor. Bilgisayardan dene.');
+  try { ekranAkisi = await navigator.mediaDevices.getDisplayMedia({video: true}); } catch (_) { return; }
+  const iz = ekranAkisi.getVideoTracks()[0];
+  iz.onended = paylasimiBitir;
+  videoDegistir(iz); $('ben').srcObject = ekranAkisi;
+  $('ekran').textContent = 'Paylaşımı durdur';
+};
+
+$('yaz').onsubmit = e => {
+  e.preventDefault();
+  const t = $('metin').value.trim();
+  if (!t) return;
+  if (!veri || !veri.open) return durum('Henüz bağlı değilsiniz');
+  veri.send(t); yazdir(t, true); $('metin').value = '';
+};
+
+$('cik').onclick = () => {
+  clearTimeout(zamanlayici);
+  peer?.destroy();
+  [akis, ekranAkisi].forEach(s => s?.getTracks().forEach(t => t.stop()));
+  location.reload();
+};
+</script>
+</body>
+</html>
